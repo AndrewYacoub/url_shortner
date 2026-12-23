@@ -1,296 +1,56 @@
-# URL Shortener Service
+# URL Shortener
 
-A lightweight URL shortening service built with Ruby and Sinatra.
+A small URL-shortening service in Ruby and Sinatra. It encodes long URLs into 6-character base62 codes, decodes and redirects them, counts clicks, and supports optional expiry. It has no database: state lives in a JSON file. It is tested with RSpec and comes with Docker, Fly.io and Render configs.
+
+**Stack:** Ruby 3 · Sinatra 3 · Puma · RSpec + rack-test · Docker · Fly.io / Render
 
 ## Features
 
-- **Encode URLs**: Convert long URLs into short, shareable links
-- **Decode URLs**: Retrieve original URLs from shortened codes
-- **Persistence**: JSON file storage ensures URLs survive server restarts (no database required!)
-- **Click Tracking**: Track how many times each short URL is accessed
-- **URL Expiration**: Optional expiration time for shortened URLs
-- **Redirect Support**: Direct redirect to original URL via short code
+- `POST /encode` returns a short code for a URL. The same URL returns the same code while it is unexpired.
+- `GET /decode/:code` or `POST /decode` returns the original URL and click count.
+- `GET /:code` sends a `302` redirect to the original URL and increments the click count.
+- `expires_in_hours` is optional. Expired links return `410 Gone`.
+- `GET /health` is a health check for the platform.
 
-## Requirements
-
-- Ruby >= 3.0.0
-- Bundler
-
-**No database required!** Data is stored in a simple JSON file.
-
-## Installation
+## Run it
 
 ```bash
-# Navigate to the project directory
-cd url_shortener
-
-# Install dependencies
 bundle install
-
-# That's it! No database setup needed.
+bundle exec puma -C config/puma.rb            # http://localhost:9292
+bundle exec rspec --format documentation      # tests
 ```
 
-## Running the Server
+Set `DATA_DIR` to store the JSON file on a mounted volume. `fly.toml` mounts `/app/data` this way.
 
-### Development
+## API
 
 ```bash
-# Start with auto-reload
-bundle exec rerun -- rackup -p 9292
+curl -s -X POST localhost:9292/encode \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com/a/very/long/path","expires_in_hours":24}'
+# 201 {"short_code":"aZ3k9Q","short_url":"http://localhost:9292/aZ3k9Q", ...}
 
-# Or without auto-reload
-bundle exec puma -C config/puma.rb
+curl -s localhost:9292/decode/aZ3k9Q     # 200 JSON with original_url and click_count
+curl -i localhost:9292/aZ3k9Q            # 302 Location: https://example.com/...
 ```
 
-### Production
+| Status | When |
+|---|---|
+| `400` | Missing URL, invalid JSON, or a short code that isn't alphanumeric |
+| `404` | Unknown short code |
+| `410` | Link has expired |
+| `422` | URL isn't a valid `http(s)` URL, or is longer than 2048 characters |
 
-```bash
-RACK_ENV=production bundle exec puma -C config/puma.rb
-```
+## Design decisions
 
-The server runs on `http://localhost:9292` by default.
+- **Input is validated at the edge.** Only `http` and `https` URLs up to 2048 characters are accepted, so `javascript:` and `file:` URLs and oversized payloads are rejected. Short codes must match `[a-zA-Z0-9]+` before any lookup.
+- **Codes are random, not sequential.** 6 base62 characters give about 56 billion possibilities, so codes can't be guessed by counting up. The generator retries on collision.
+- **Storage sits behind one module.** `Storage` is the only code that touches the file, so swapping in PostgreSQL or Redis means replacing one module, not the whole app.
 
-## API Endpoints
+## Known limitations and next steps
 
-### Health Check
-
-```bash
-GET /health
-```
-
-Response:
-```json
-{
-  "status": "ok",
-  "timestamp": "2026-03-09T23:00:00Z"
-}
-```
-
-### Encode URL
-
-```bash
-POST /encode
-Content-Type: application/json
-
-{
-  "url": "https://www.example.com/very/long/path/to/resource",
-  "expires_in_hours": 24  // optional
-}
-```
-
-Response (201 Created):
-```json
-{
-  "short_code": "abc123",
-  "short_url": "http://localhost:9292/abc123",
-  "original_url": "https://www.example.com/very/long/path/to/resource",
-  "click_count": 0,
-  "created_at": "2026-03-09T23:00:00Z",
-  "expires_at": null
-}
-```
-
-### Decode URL (GET)
-
-```bash
-GET /decode/:short_code
-```
-
-Response (200 OK):
-```json
-{
-  "short_code": "abc123",
-  "short_url": "http://localhost:9292/abc123",
-  "original_url": "https://www.example.com/very/long/path/to/resource",
-  "click_count": 5,
-  "created_at": "2026-03-09T23:00:00Z",
-  "expires_at": null
-}
-```
-
-### Decode URL (POST)
-
-```bash
-POST /decode
-Content-Type: application/json
-
-{
-  "short_code": "abc123"
-}
-# OR
-{
-  "short_url": "http://localhost:9292/abc123"
-}
-```
-
-### Redirect
-
-```bash
-GET /:short_code
-```
-
-Redirects (302) to the original URL.
-
-## Running Tests
-
-```bash
-# Run all tests
-bundle exec rspec
-
-# Run with verbose output
-bundle exec rspec --format documentation
-
-# Run specific test file
-bundle exec rspec spec/app_spec.rb
-```
-
-## Project Structure
-
-```
-url_shortener/
-├── app.rb                    # Main Sinatra application
-├── config.ru                 # Rack configuration
-├── Gemfile                   # Ruby dependencies
-├── Rakefile                  # Rake tasks
-├── README.md                 # This file
-├── config/
-│   └── puma.rb              # Puma server configuration
-├── data/
-│   └── urls.json            # URL data storage (created automatically)
-├── lib/
-│   ├── storage.rb           # JSON file storage manager
-│   └── shortened_url.rb     # URL model with business logic
-└── spec/
-    ├── spec_helper.rb       # Test configuration
-    ├── app_spec.rb          # API endpoint tests
-    └── shortened_url_spec.rb # Model unit tests
-```
-
-## How Data is Stored
-
-Data is persisted in a simple JSON file (`data/urls.json`):
-
-```json
-{
-  "urls": [
-    {
-      "id": 1,
-      "short_code": "abc123",
-      "original_url": "https://example.com/long-url",
-      "click_count": 5,
-      "expires_at": null,
-      "created_at": "2026-03-09T23:00:00Z",
-      "updated_at": "2026-03-09T23:05:00Z"
-    }
-  ],
-  "counter": 1
-}
-```
-
-## Security Considerations
-
-### 1. URL Validation
-
-The service validates all incoming URLs to ensure they:
-- Are valid HTTP or HTTPS URLs only (no `javascript:`, `file:`, etc.)
-- Don't exceed 2048 characters (prevents memory exhaustion)
-- Are properly formatted using regex validation
-
-### 2. Input Sanitization
-
-- All user input is validated before processing
-- Short codes are restricted to alphanumeric characters only (`[a-zA-Z0-9]`)
-- JSON parsing errors are caught and return appropriate error responses
-
-### 3. Potential Attack Vectors & Mitigations
-
-| Attack Vector | Risk | Mitigation |
-|---------------|------|------------|
-| **Open Redirect** | Attackers could use the service for phishing | URL validation; consider implementing a blocklist of known malicious domains |
-| **Enumeration Attack** | Brute-forcing short codes to find URLs | 6-character base62 codes = 56B+ combinations; rate limiting recommended |
-| **Denial of Service** | Overwhelming the server | Implement rate limiting (e.g., `rack-attack` gem); limit URL length |
-| **Malicious URLs** | Users shortening malware/phishing links | Integrate with URL reputation services (Google Safe Browsing API) |
-| **Data Exposure** | Short codes predictable | Random generation using secure methods; avoid sequential IDs |
-| **File System Attack** | JSON file manipulation | File permissions; validate all data before writing |
-
-### 4. Recommended Production Security Enhancements
-
-```ruby
-# Add to Gemfile for rate limiting:
-gem 'rack-attack'
-
-# Configure in app.rb:
-use Rack::Attack
-Rack::Attack.throttle('requests/ip', limit: 100, period: 60) do |req|
-  req.ip
-end
-```
-
-## Scalability Considerations
-
-### Current Implementation (JSON File)
-
-- **Best for**: Small deployments, demos, personal use
-- **Capacity**: ~10,000-100,000 URLs
-- **Limitations**: Single server only, file locking on writes
-
-### Scaling Strategies
-
-#### Phase 1: Stay Simple (Low Traffic)
-
-The JSON file approach works well for:
-- Demos and prototypes
-- Personal URL shorteners
-- Low-traffic internal tools
-
-#### Phase 2: Add Database (Medium Traffic)
-
-If you need more capacity:
-```ruby
-# Replace storage.rb with database adapter
-# Options: SQLite, PostgreSQL, MySQL
-```
-
-#### Phase 3: Distributed Architecture (High Traffic)
-
-1. **Redis for Caching** - Cache decoded URLs
-2. **Database** - PostgreSQL with connection pooling
-3. **Load Balancer** - Multiple app servers
-4. **CDN** - Cache redirects at edge
-
-### Estimated Capacity
-
-| Configuration | Requests/Second | Storage |
-|---------------|-----------------|---------|
-| JSON File | ~50-100 | ~100K URLs |
-| SQLite | ~100-500 | ~1M URLs |
-| PostgreSQL + Redis | ~5,000-10,000 | ~100M URLs |
-
-## Deployment
-
-### Simple Deployment (No Database!)
-
-1. Copy the project to your server
-2. Install Ruby and Bundler
-3. Run `bundle install`
-4. Start with `bundle exec puma -C config/puma.rb`
-
-### Docker (Optional)
-
-```dockerfile
-FROM ruby:3.2-alpine
-WORKDIR /app
-COPY Gemfile* ./
-RUN bundle install
-COPY . .
-EXPOSE 9292
-CMD ["bundle", "exec", "puma", "-C", "config/puma.rb"]
-```
-
-## License
-
-MIT License
-
-## Author
-
-Andrew Yacoub
+- **File writes aren't concurrency-safe.** Every write reads, modifies and rewrites the whole JSON file without a lock, so concurrent requests under Puma threads can lose updates (for example, click counts). This suits a demo or a single user. For real traffic I'd move to PostgreSQL with a unique index on `short_code` and atomic `UPDATE … SET click_count = click_count + 1`.
+- **Lookups are O(n).** Each request loads and scans the whole file. A database index or a Redis hash makes them O(1).
+- **Codes come from `Array#sample`, which isn't cryptographically random.** `SecureRandom.alphanumeric(6)` is the better choice if codes must be unpredictable.
+- **Decode via GET changes data.** It increments the click count, so caches and crawlers will inflate counts. I'd count only on the redirect.
+- **No rate limiting yet.** `rack-attack` throttling per IP is the next step, along with a blocklist or reputation check (e.g. Google Safe Browsing) so the service can't be used as an open redirect for phishing.
